@@ -2,7 +2,7 @@
 # Makefile - Automatizace životního cyklu aplikace na Minikube
 # ==============================================================================
 
-SHELL := /bin/bash
+# SHELL := /bin/bash
 NAMESPACE := qr-app
 BACKEND_IMAGE := davidstraka29/qr-backend:latest
 FRONTEND_IMAGE := davidstraka29/qr-frontend:latest
@@ -50,26 +50,12 @@ build-and-load: build load-images ## Sestaví a rovnou nahraje images do Minikub
 # Nasazení a správa Kubernetes prostředků
 # ------------------------------------------------------------------------------
 
-deploy: ## Aplikuje všechny Kubernetes manifesty ve složce k8s/
-	kubectl apply -f k8s/00-namespace.yaml
-	kubectl apply -f k8s/01-secrets.yaml
-	kubectl apply -f k8s/02-configmap.yaml
-	kubectl apply -f k8s/03-postgres-pvc.yaml
-	kubectl apply -f k8s/04-postgres.yaml
-	kubectl apply -f k8s/05-backend.yaml
-	kubectl apply -f k8s/06-frontend.yaml
-	kubectl apply -f k8s/07-ingress.yaml
+deploy: ## Nasadí všechny Kubernetes manifesty pomocí kustomization.yaml
+	kubectl apply -k k8s/
 	@echo "Aplikace byla úspěšně nasazena do namespace $(NAMESPACE)."
 
-delete: ## Smaže všechny nasazené prostředky aplikace
-	kubectl delete -f k8s/07-ingress.yaml --ignore-not-found
-	kubectl delete -f k8s/06-frontend.yaml --ignore-not-found
-	kubectl delete -f k8s/05-backend.yaml --ignore-not-found
-	kubectl delete -f k8s/04-postgres.yaml --ignore-not-found
-	kubectl delete -f k8s/03-postgres-pvc.yaml --ignore-not-found
-	kubectl delete -f k8s/02-configmap.yaml --ignore-not-found
-	kubectl delete -f k8s/01-secrets.yaml --ignore-not-found
-	kubectl delete -f k8s/00-namespace.yaml --ignore-not-found
+delete: ## Smaže všechny nasazené prostředky aplikace pomocí kustomization.yaml
+	kubectl delete -k k8s/ --ignore-not-found
 
 clean: delete ## Alias pro delete (vyčistí namespace qr-app)
 
@@ -90,15 +76,6 @@ status: ## Zobrazí stav všech podů, služeb, PVC a Ingressu
 	@echo ""
 	@echo "=== Ingress ($(NAMESPACE)) ==="
 	kubectl get ingress -n $(NAMESPACE)
-
-logs-backend: ## Zobrazí a streamuje logy backendových podů
-	kubectl logs -n $(NAMESPACE) -l app=backend -f --max-log-requests=10
-
-logs-frontend: ## Zobrazí a streamuje logy frontendových podů
-	kubectl logs -n $(NAMESPACE) -l app=frontend -f --max-log-requests=10
-
-logs-db: ## Zobrazí logy PostgreSQL databáze
-	kubectl logs -n $(NAMESPACE) -l app=postgres -f
 
 # ------------------------------------------------------------------------------
 # Síťování a přístup na Windows / Minikube

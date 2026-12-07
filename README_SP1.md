@@ -50,7 +50,7 @@ docker compose down
 
 ```
 ├── docker-compose.yml          # Definice služeb (frontend, backend, db) a sítí
-├── README.md                   # Dokumentace
+├── README_SP1.md               # Dokumentace
 └── src/
     ├── frontend/               # SPA ve Vue 3 + Nginx (Dockerfile, nginx.conf, src/)
     └── backend/                # REST API ve Flasku (Dockerfile, app.py, models.py, qr_service.py)
