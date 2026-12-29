@@ -5,4 +5,6 @@ __pycache__
 .venv
 venv
 env
+.env
+*.env
 *.log

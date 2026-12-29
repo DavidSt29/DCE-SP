@@ -1,11 +1,18 @@
 import logging
+import uuid
 from flask import Flask, request, jsonify, Response
 from flask_cors import CORS
-from sqlalchemy.orm import defer
 from config import Config
 from db import init_db, get_db_session
 from models import QRCode
 from qr_service import generate_qr_png_bytes, generate_qr_base64
+from s3_service import (
+    upload_qr_image,
+    download_qr_image,
+    delete_qr_image,
+    check_s3_health,
+    S3StorageError,
+)
 
 # Configure structured logging for backend API
 logging.basicConfig(
@@ -31,7 +38,7 @@ def create_app():
     @app.route("/api/health", methods=["GET"])
     def health_check():
         """
-        Healthcheck endpoint verifying backend status and PostgreSQL connectivity.
+        Healthcheck endpoint verifying backend status, PostgreSQL connectivity, and AWS S3 bucket access.
         Used by Docker container healthcheck and Kubernetes liveness/readiness probes.
         """
         db_ok = False
@@ -42,10 +49,14 @@ def create_app():
         except Exception as e:
             logger.warning(f"Healthcheck failed querying database: {e}")
 
+        s3_ok = check_s3_health()
+
         status = "healthy" if db_ok else "degraded"
         return jsonify({
             "status": status,
-            "database": "connected" if db_ok else "unavailable"
+            "database": "connected" if db_ok else "unavailable",
+            "s3": "connected" if s3_ok else "unavailable",
+            "s3_bucket": Config.S3_BUCKET_NAME or None,
         }), (200 if status == "healthy" else 503)
 
     @app.route("/api/qrcodes", methods=["GET"])
@@ -53,7 +64,6 @@ def create_app():
         """
         Return list of stored QR codes ordered descending by creation date.
         Supports optional search query parameter '?search=...' (searches code_number, description, content).
-        Optimized: 'image_data' column is deferred to prevent transferring heavy binary payloads.
         """
         search = request.args.get("search", "").strip()
         with get_db_session() as session:
@@ -65,15 +75,14 @@ def create_app():
                     (QRCode.description.ilike(term)) |
                     (QRCode.content.ilike(term))
                 )
-            # Defer loading binary image data for lower memory usage and faster response
-            records = query.options(defer(QRCode.image_data)).order_by(QRCode.id.desc()).all()
+            records = query.order_by(QRCode.id.desc()).all()
             return jsonify([record.to_dict() for record in records])
 
     @app.route("/api/qrcodes/<int:qr_id>", methods=["GET"])
     def get_qrcode(qr_id):
         """Return metadata of a specific QR code by primary key ID."""
         with get_db_session() as session:
-            record = session.query(QRCode).options(defer(QRCode.image_data)).filter(QRCode.id == qr_id).first()
+            record = session.query(QRCode).filter(QRCode.id == qr_id).first()
             if not record:
                 return jsonify({"error": "QR kód nenalezen"}), 404
             return jsonify(record.to_dict())
@@ -81,16 +90,24 @@ def create_app():
     @app.route("/api/qrcodes/<int:qr_id>/image", methods=["GET"])
     def get_qrcode_image(qr_id):
         """
-        Stream raw PNG image bytes directly from database (BYTEA column).
+        Download raw PNG image bytes from AWS S3 (via Boto3) and return them to the client.
         If '?download=1' is set, adds Content-Disposition header to prompt browser download.
         """
         with get_db_session() as session:
             record = session.query(QRCode).filter(QRCode.id == qr_id).first()
-            if not record or not record.image_data:
+            if not record or not record.s3_key:
                 return jsonify({"error": "QR kód nebo obrázek nenalezen"}), 404
 
-            image_bytes = bytes(record.image_data)
+            s3_key = record.s3_key
             code_number = record.code_number
+
+        try:
+            image_bytes = download_qr_image(s3_key)
+        except S3StorageError as e:
+            return jsonify({"error": str(e)}), 502
+
+        if image_bytes is None:
+            return jsonify({"error": "Obrázek QR kódu nebyl nalezen v AWS S3"}), 404
 
         download = request.args.get("download", "0") in ("1", "true")
         headers = {
@@ -105,7 +122,7 @@ def create_app():
     @app.route("/api/qrcodes/preview", methods=["POST"])
     def preview_qrcode():
         """
-        Generate on-the-fly base64 preview without saving to database.
+        Generate on-the-fly base64 preview without saving to database or S3.
         Used for real-time live preview in the frontend creation form.
         """
         data = request.get_json(silent=True) or {}
@@ -125,8 +142,9 @@ def create_app():
         """
         Create a new QR code:
         1. Generates binary PNG image using qrcode/Pillow.
-        2. Assigns sequential code_number (e.g. QR-0001) if not provided by user.
-        3. Persists metadata and binary image into PostgreSQL within a managed session.
+        2. Uploads the PNG image to AWS S3 using Boto3.
+        3. Assigns sequential code_number (e.g. QR-0001) if not provided by user.
+        4. Persists metadata and S3 object key into PostgreSQL within a managed session.
         """
         data = request.get_json(silent=True) or {}
         content = (data.get("content") or "").strip()
@@ -143,19 +161,26 @@ def create_app():
             logger.error(f"Error generating QR code: {e}")
             return jsonify({"error": "Chyba při generování QR kódu."}), 500
 
+        # 2. Upload PNG image to AWS S3
+        s3_key = f"qrcodes/{uuid.uuid4().hex}.png"
+        try:
+            upload_qr_image(image_bytes, s3_key)
+        except S3StorageError as e:
+            return jsonify({"error": str(e)}), 502
+
         with get_db_session() as session:
             # Auto-generate code_number if omitted
             if not code_number:
                 count = session.query(QRCode).count()
                 code_number = f"QR-{count + 1:04d}"
 
-            # 2. Save record into relational database
+            # 3. Save metadata and S3 key into relational database
             try:
                 new_record = QRCode(
                     code_number=code_number,
                     description=description,
                     content=content,
-                    image_data=image_bytes,
+                    s3_key=s3_key,
                 )
                 session.add(new_record)
                 session.flush()  # Populate auto-generated primary key ID
@@ -163,17 +188,29 @@ def create_app():
                 return jsonify(result), 201
             except Exception as e:
                 logger.error(f"Error saving to database: {e}")
+                # Best-effort cleanup of uploaded S3 object on DB failure
+                try:
+                    delete_qr_image(s3_key)
+                except S3StorageError:
+                    pass
                 return jsonify({"error": f"Chyba při zápisu do databáze: {str(e)}"}), 500
 
     @app.route("/api/qrcodes/<int:qr_id>", methods=["DELETE"])
     def delete_qrcode_item(qr_id):
-        """Delete QR code record and its associated image data from database by ID."""
+        """Delete QR code record from database and its associated PNG image from AWS S3."""
         with get_db_session() as session:
             record = session.query(QRCode).filter(QRCode.id == qr_id).first()
             if not record:
                 return jsonify({"error": "QR kód nenalezen"}), 404
 
+            s3_key = record.s3_key
             session.delete(record)
+
+        if s3_key:
+            try:
+                delete_qr_image(s3_key)
+            except S3StorageError as e:
+                logger.warning(f"Database record #{qr_id} deleted, but S3 cleanup failed: {e}")
 
         return jsonify({"message": f"QR kód #{qr_id} byl úspěšně smazán."}), 200
 

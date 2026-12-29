@@ -16,7 +16,7 @@
           <div
             class="status-pill"
             :class="health.status === 'healthy' ? 'healthy' : 'degraded'"
-            :title="`DB: ${health.database}`"
+            :title="`DB: ${health.database} | S3: ${health.s3 || 'unknown'}`"
           >
             <span class="status-dot pulse"></span>
             <span>{{ health.status === 'healthy' ? 'Systém online' : 'Připojování...' }}</span>
@@ -84,7 +84,7 @@
           Pro zadaný výraz "{{ searchQuery }}" nebyl nalezen žádný záznam.
         </p>
         <p v-else>
-          Vytvořte svůj první QR kód. Bude vygenerován a automaticky uložen do relační databáze.
+          Vytvořte svůj první QR kód. Metadata se uloží do PostgreSQL a obrázek QR kódu do AWS S3.
         </p>
         <button class="btn btn-primary" @click="openCreateModal">
           <Plus :size="18" />
@@ -130,9 +130,9 @@
 
           <!-- Card Footer -->
           <div class="qr-card-footer">
-            <div class="storage-pill" title="Uloženo v PostgreSQL databázi (včetně binárních dat)">
+            <div class="storage-pill" :title="`Obrázek uložen v AWS S3 (${item.s3_key || 'S3'})`">
               <Database :size="13" />
-              <span>PostgreSQL</span>
+              <span>AWS S3</span>
             </div>
 
             <div style="display: flex; gap: 0.4rem;">
@@ -241,7 +241,7 @@
             >
               <span v-if="isSubmitting" class="spinner"></span>
               <Database v-else :size="16" />
-              <span>{{ isSubmitting ? 'Ukládám do DB...' : 'Uložit do databáze' }}</span>
+              <span>{{ isSubmitting ? 'Ukládám...' : 'Uložit QR kód' }}</span>
             </button>
           </div>
         </form>
@@ -286,9 +286,9 @@
 
             <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem;">
               <div>
-                <span class="stat-label">Úložiště:</span>
+                <span class="stat-label">Úložiště obrázku:</span>
                 <div style="font-family: var(--font-mono); font-size: 0.75rem;">
-                  PostgreSQL (BYTEA)
+                  AWS S3
                 </div>
               </div>
               <div>
@@ -296,6 +296,13 @@
                 <div style="font-family: var(--font-mono); font-size: 0.75rem;">
                   image/png
                 </div>
+              </div>
+            </div>
+
+            <div v-if="selectedQr.s3_key">
+              <span class="stat-label">S3 klíč:</span>
+              <div style="font-family: var(--font-mono); font-size: 0.75rem; word-break: break-all;">
+                {{ selectedQr.s3_key }}
               </div>
             </div>
 

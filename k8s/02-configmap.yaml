@@ -12,3 +12,5 @@ data:
   DB_HOST: "db"
   DB_PORT: "5432"
   POSTGRES_DB: "qr_codes_db"
+  AWS_REGION: "eu-central-1"
+  S3_BUCKET_NAME: "dstraka-qr-code-245091940898-eu-central-1-an"

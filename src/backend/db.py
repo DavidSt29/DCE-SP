@@ -1,7 +1,7 @@
 import time
 import logging
 from contextlib import contextmanager
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import sessionmaker, scoped_session
 from config import Config
 from models import Base
@@ -45,6 +45,24 @@ def get_db_session():
     finally:
         session.close()
 
+def _ensure_s3_schema() -> None:
+    """
+    Safely migrate an existing 'qr_codes' table created by the previous version.
+    """
+    inspector = inspect(engine)
+    if "qr_codes" not in inspector.get_table_names():
+        return
+
+    existing_columns = {col["name"] for col in inspector.get_columns("qr_codes")}
+    with engine.begin() as conn:
+        if "s3_key" not in existing_columns:
+            logger.info("Migrating 'qr_codes' table: adding 's3_key' column.")
+            conn.execute(text("ALTER TABLE qr_codes ADD COLUMN s3_key VARCHAR(512)"))
+        if "image_data" in existing_columns and not Config.DATABASE_URL.startswith("sqlite"):
+            logger.info("Migrating 'qr_codes' table: relaxing NOT NULL constraint on legacy 'image_data' column.")
+            conn.execute(text("ALTER TABLE qr_codes ALTER COLUMN image_data DROP NOT NULL"))
+
+
 def init_db(retries: int = 15, delay: int = 2) -> bool:
     """
     Initialize database connection with a retry loop.
@@ -59,6 +77,7 @@ def init_db(retries: int = 15, delay: int = 2) -> bool:
             
             # Create tables defined in models if they do not exist
             Base.metadata.create_all(bind=engine)
+            _ensure_s3_schema()
             logger.info("Database tables verified / created successfully.")
             return True
         except Exception as e:

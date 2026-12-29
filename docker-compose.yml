@@ -38,6 +38,12 @@ services:
       DEBUG: "false"
       # Internal connection to database service using db-network
       DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-qr_codes_db}
+      # AWS S3 object storage configuration
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
+      AWS_REGION: ${AWS_REGION:-eu-central-1}
+      S3_BUCKET_NAME: ${S3_BUCKET_NAME:-}
     # volumes:
       # - ./src/backend:/app # Development mount
     expose:
